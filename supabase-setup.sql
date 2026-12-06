@@ -75,6 +75,12 @@ create policy "members use items" on public.items for all to authenticated
   using (public.sp_is_member(event_id)) with check (public.sp_is_member(event_id));
 
 -- Only the event details (data) can be edited directly; owner and code are fixed.
+-- Signed-in users get table access; the row security rules above decide which rows.
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.items to authenticated;
+grant select, delete on public.events to authenticated;
+grant select, delete on public.event_members to authenticated;
+grant execute on function public.sp_is_member(uuid), public.sp_is_manager(uuid) to authenticated;
 revoke insert, update on public.events from anon, authenticated;
 grant update (data) on public.events to authenticated;
 revoke insert, update on public.event_members from anon, authenticated;
