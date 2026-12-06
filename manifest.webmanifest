@@ -1,0 +1,10 @@
+{
+  "name": "SmartPlanner",
+  "short_name": "SmartPlanner",
+  "description": "Event planning for your committee: guests, michango, budget, vendors and tasks.",
+  "start_url": "app.html",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0B3B8C",
+  "icons": [{ "src": "assets/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
