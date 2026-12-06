@@ -1,20 +1,14 @@
 // ─────────────────────────────────────────────────────────────
-// SmartPlanner — Firebase settings
+// SmartPlanner: database settings (Supabase project "SMART PLANNER")
 //
-// While this is left as null, SmartPlanner runs in DEMO MODE:
-// everything works, but data is saved only on this device.
+// The publishable key is meant to be public: it only lets the website
+// talk to the database. The security rules in supabase-setup.sql decide
+// who can see which event.
 //
-// To turn on the shared live database, follow SETUP-GUIDE.md and
-// paste the settings Firebase gives you, like this:
-//
-// export const firebaseConfig = {
-//   apiKey: "AIza....",
-//   authDomain: "smartplanner-xxxx.firebaseapp.com",
-//   projectId: "smartplanner-xxxx",
-//   storageBucket: "smartplanner-xxxx.appspot.com",
-//   messagingSenderId: "1234567890",
-//   appId: "1:1234567890:web:abcdef"
-// };
+// To go back to demo mode (data on one device only), set this to null.
 // ─────────────────────────────────────────────────────────────
 
-export const firebaseConfig = null;
+export const supabaseConfig = {
+  url: 'https://myounqqjjrgeslcxoeto.supabase.co',
+  anonKey: 'sb_publishable_y2y1bE3hxzab_459gYSfQA_DMTYeQP6',
+};

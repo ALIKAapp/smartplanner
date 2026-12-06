@@ -4,8 +4,8 @@
 
 - `index.html` is the landing page
 - `app.html` is the SmartPlanner app
-- `SETUP-GUIDE.md` explains how to connect the free live database (Firebase)
+- `SETUP-GUIDE.md` explains how the live Supabase database is set up
 
-It runs in demo mode (saved on one device) until the Firebase settings are added to `js/config.js`.
+Data is stored in Supabase (see `supabase-setup.sql`). With `supabaseConfig` set to null in `js/config.js`, it runs in demo mode instead.
 
 Brand colours: blue `#0B3B8C`, yellow `#FFC629` and white.

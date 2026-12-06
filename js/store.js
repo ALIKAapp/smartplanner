@@ -1,9 +1,9 @@
 // SmartPlanner data layer.
 // Two interchangeable back ends with the same methods:
 //   LocalStore    – demo mode, saved in this browser (localStorage)
-//   FirebaseStore – shared live database (Firebase Auth + Firestore)
+//   SupabaseStore – shared live database (Supabase Auth + Postgres + Realtime)
 
-import { firebaseConfig } from './config.js';
+import { supabaseConfig } from './config.js';
 
 export const COLLECTIONS = ['guests', 'pledges', 'expenses', 'vendors', 'tasks', 'programme', 'meetings', 'reminders', 'activity'];
 
@@ -134,112 +134,221 @@ class LocalStore {
   }
 }
 
-/* ───────────────────────── Firebase store ───────────────────────── */
-const FB = 'https://www.gstatic.com/firebasejs/10.12.2/';
 
-class FirebaseStore {
-  constructor(config) { this.mode = 'live'; this.config = config; this.user = null; }
+/* ───────────────────────── Supabase store ───────────────────────── */
+const SUPABASE_JS = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
+const authCode = (err) => {
+  const m = String(err?.message || err || '').toLowerCase();
+  if (m.includes('invalid login')) return 'auth/invalid-credential';
+  if (m.includes('already registered') || m.includes('already been registered')) return 'auth/email-already-in-use';
+  if (m.includes('password should be') || m.includes('weak')) return 'auth/weak-password';
+  if (m.includes('rate limit') || m.includes('too many')) return 'auth/too-many-requests';
+  if (m.includes('not confirmed')) return 'auth/check-email';
+  if (m.includes('invalid') && m.includes('email')) return 'auth/invalid-email';
+  if (m.includes('join/not-found')) return 'join/not-found';
+  return m || 'genericError';
+};
+const fail = (err) => { const e = new Error(authCode(err)); e.code = authCode(err); throw e; };
+
+class SupabaseStore {
+  constructor(cfg) { this.mode = 'live'; this.cfg = cfg; this.user = null; this.itemCache = {}; }
 
   async init() {
-    const [{ initializeApp }, auth, fs] = await Promise.all([
-      import(FB + 'firebase-app.js'),
-      import(FB + 'firebase-auth.js'),
-      import(FB + 'firebase-firestore.js'),
-    ]);
-    this.A = auth; this.F = fs;
-    this.app = initializeApp(this.config);
-    this.auth = auth.getAuth(this.app);
-    try {
-      // Keeps a copy on the phone: faster, works offline, uses less data.
-      this.db = fs.initializeFirestore(this.app, {
-        localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() }),
-      });
-    } catch {
-      this.db = fs.getFirestore(this.app);
-    }
+    const { createClient } = await import(SUPABASE_JS);
+    this.sb = createClient(this.cfg.url, this.cfg.anonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
   }
+  _toUser(u) { return u ? { uid: u.id, name: u.user_metadata?.name || u.email.split('@')[0], email: u.email } : null; }
   onAuth(cb) {
-    this.A.onAuthStateChanged(this.auth, (u) => {
-      this.user = u ? { uid: u.uid, name: u.displayName || this._pendingName || u.email.split('@')[0], email: u.email } : null;
-      cb(this.user);
+    this.sb.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') this._recoveryCb?.();
+      if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') { this.user = this._toUser(session?.user); return; }
+      const next = this._toUser(session?.user);
+      if (event !== 'INITIAL_SESSION' && next?.uid === this.user?.uid) return;
+      this.user = next;
+      setTimeout(() => cb(this.user), 0);
     });
   }
+  onRecovery(cb) { this._recoveryCb = cb; }
   async signUp(name, email, password) {
-    this._pendingName = name;
-    const cred = await this.A.createUserWithEmailAndPassword(this.auth, email.trim(), password);
-    await this.A.updateProfile(cred.user, { displayName: name });
-    this.user = { uid: cred.user.uid, name, email: cred.user.email };
-    await this.F.setDoc(this.F.doc(this.db, 'users', cred.user.uid), { name, email: cred.user.email, createdAt: Date.now() });
+    const { data, error } = await this.sb.auth.signUp({
+      email: email.trim(), password,
+      options: { data: { name }, emailRedirectTo: location.origin + location.pathname },
+    });
+    if (error) fail(error);
+    if (!data.session) fail('not confirmed');
   }
-  async signIn(email, password) { await this.A.signInWithEmailAndPassword(this.auth, email.trim(), password); }
-  async resetPassword(email) { await this.A.sendPasswordResetEmail(this.auth, email.trim()); }
-  async signOut() { await this.A.signOut(this.auth); }
+  async signIn(email, password) {
+    const { error } = await this.sb.auth.signInWithPassword({ email: email.trim(), password });
+    if (error) fail(error);
+  }
+  async resetPassword(email) {
+    const { error } = await this.sb.auth.resetPasswordForEmail(email.trim(), { redirectTo: location.origin + location.pathname });
+    if (error) fail(error);
+  }
+  async updatePassword(password) {
+    const { error } = await this.sb.auth.updateUser({ password });
+    if (error) fail(error);
+  }
+  async signOut() { await this.sb.auth.signOut(); }
 
-  _snapList(snap) { return snap.docs.map((d) => ({ ...d.data(), id: d.id })); }
+  _toEvent(row) {
+    const members = row.event_members || [];
+    return {
+      ...(row.data || {}), id: row.id, ownerId: row.owner_id, joinCode: row.join_code,
+      createdAt: Date.parse(row.created_at),
+      members: members.map((m) => m.user_id),
+      memberInfo: Object.fromEntries(members.map((m) => [m.user_id, { name: m.name, email: m.email, role: m.role, title: m.title || '' }])),
+    };
+  }
+  _toItem(row) { return { ...(row.data || {}), id: row.id, createdAt: (row.data && row.data.createdAt) || Date.parse(row.created_at), createdBy: row.created_by || '' }; }
+  _debounce(fn, ms = 150) { let tm; return () => { clearTimeout(tm); tm = setTimeout(fn, ms); }; }
 
   watchMyEvents(cb) {
-    const { collection, query, where, onSnapshot } = this.F;
-    const q = query(collection(this.db, 'events'), where('members', 'array-contains', this.user.uid));
-    return onSnapshot(q, (s) => cb(this._snapList(s)), (e) => { console.error(e); cb([]); });
+    let alive = true;
+    const load = async () => {
+      const { data, error } = await this.sb.from('events').select('*, event_members(*)').order('created_at');
+      if (!alive) return;
+      if (error) { console.error(error); cb([]); return; }
+      cb(data.map((r) => this._toEvent(r)));
+    };
+    const reload = this._debounce(load);
+    const ch = this.sb.channel('my-events-' + Math.random().toString(36).slice(2))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'event_members', filter: `user_id=eq.${this.user.uid}` }, reload)
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'event_members' }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'events' }, reload)
+      .subscribe((status) => { if (status === 'SUBSCRIBED') load(); });
+    load();
+    return () => { alive = false; this.sb.removeChannel(ch); };
   }
   async createEvent(data) {
-    const { collection, doc, setDoc } = this.F;
-    const ref = doc(collection(this.db, 'events'));
-    const code = makeJoinCode();
-    await setDoc(ref, {
-      ...data, ownerId: this.user.uid, members: [this.user.uid], joinCode: code,
-      memberInfo: { [this.user.uid]: { name: this.user.name, email: this.user.email, role: 'owner', title: '' } },
-      createdAt: Date.now(),
-    });
-    await setDoc(doc(this.db, 'joinCodes', code), { eventId: ref.id, ownerId: this.user.uid });
-    return ref.id;
+    const { data: id, error } = await this.sb.rpc('sp_create_event', { p_data: data });
+    if (error) fail(error);
+    return id;
   }
-  async updateEvent(id, patch) { await this.F.updateDoc(this.F.doc(this.db, 'events', id), patch); }
+  async updateEvent(id, patch) {
+    const plain = {};
+    for (const [k, v] of Object.entries(patch)) {
+      const m = k.match(/^memberInfo\.([^.]+)\.(title|role)$/);
+      if (m) {
+        const { error } = await this.sb.from('event_members').update({ [m[2]]: v }).eq('event_id', id).eq('user_id', m[1]);
+        if (error) fail(error);
+      } else if (k === 'members') {
+        const { data: cur } = await this.sb.from('event_members').select('user_id').eq('event_id', id);
+        const gone = (cur || []).map((r) => r.user_id).filter((u) => !v.includes(u));
+        if (gone.length) {
+          const { error } = await this.sb.from('event_members').delete().eq('event_id', id).in('user_id', gone);
+          if (error) fail(error);
+        }
+      } else if (k !== 'memberInfo') plain[k] = v;
+    }
+    if (Object.keys(plain).length) {
+      const { error } = await this.sb.rpc('sp_patch_event', { p_id: id, p_patch: plain });
+      if (error) fail(error);
+    }
+  }
   async deleteEvent(id) {
-    const { collection, getDocs, deleteDoc, doc, getDoc } = this.F;
-    const evSnap = await getDoc(doc(this.db, 'events', id));
-    for (const c of COLLECTIONS) {
-      const s = await getDocs(collection(this.db, 'events', id, c));
-      await Promise.all(s.docs.map((d) => deleteDoc(d.ref)));
-    }
-    if (evSnap.exists() && evSnap.data().joinCode) {
-      try { await deleteDoc(doc(this.db, 'joinCodes', evSnap.data().joinCode)); } catch {}
-    }
-    await deleteDoc(doc(this.db, 'events', id));
+    const { error } = await this.sb.from('events').delete().eq('id', id);
+    if (error) fail(error);
   }
   async joinEvent(code) {
-    const { doc, getDoc, updateDoc, arrayUnion } = this.F;
-    const c = await getDoc(doc(this.db, 'joinCodes', code.trim().toUpperCase()));
-    if (!c.exists()) throw new Error('join/not-found');
-    const eventId = c.data().eventId;
-    await updateDoc(doc(this.db, 'events', eventId), {
-      members: arrayUnion(this.user.uid),
-      [`memberInfo.${this.user.uid}`]: { name: this.user.name, email: this.user.email, role: 'member', title: '' },
-    });
-    return eventId;
+    const { data, error } = await this.sb.rpc('sp_join_event', { p_code: code });
+    if (error) fail(error);
+    return data;
   }
   watchEvent(id, cb) {
-    return this.F.onSnapshot(this.F.doc(this.db, 'events', id),
-      (s) => cb(s.exists() ? { ...s.data(), id: s.id } : null),
-      () => cb(null));
+    let alive = true;
+    const load = async () => {
+      const { data, error } = await this.sb.from('events').select('*, event_members(*)').eq('id', id).maybeSingle();
+      if (!alive) return;
+      if (error) console.error(error);
+      cb(data ? this._toEvent(data) : null);
+    };
+    const reload = this._debounce(load);
+    const ch = this.sb.channel('event-' + id + '-' + Math.random().toString(36).slice(2))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'events', filter: `id=eq.${id}` }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'event_members', filter: `event_id=eq.${id}` }, reload)
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'event_members' }, reload)
+      .subscribe((status) => { if (status === 'SUBSCRIBED') reload(); });
+    load();
+    return () => { alive = false; this.sb.removeChannel(ch); };
+  }
+
+  // All lists of one event share a single cache + live channel.
+  _itemsFor(eventId) {
+    let c = this.itemCache[eventId];
+    if (c) return c;
+    c = this.itemCache[eventId] = { rows: new Map(), cbs: new Map(), loaded: false };
+    const notify = (colls) => {
+      for (const [coll, set] of c.cbs) {
+        if (colls && !colls.has(coll)) continue;
+        const list = [...c.rows.values()].filter((r) => r.coll === coll).map((r) => this._toItem(r));
+        set.forEach((fn) => fn(list));
+      }
+    };
+    c.notify = notify;
+    c.load = async () => {
+      const all = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await this.sb.from('items').select('*').eq('event_id', eventId).order('created_at').range(from, from + 999);
+        if (error) { console.error(error); break; }
+        all.push(...data);
+        if (data.length < 1000) break;
+      }
+      c.rows = new Map(all.map((r) => [r.id, r]));
+      c.loaded = true;
+      notify();
+    };
+    c.channel = this.sb.channel('items-' + eventId + '-' + Math.random().toString(36).slice(2))
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'items', filter: `event_id=eq.${eventId}` }, (p) => { c.rows.set(p.new.id, p.new); notify(new Set([p.new.coll])); })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'items', filter: `event_id=eq.${eventId}` }, (p) => { c.rows.set(p.new.id, p.new); notify(new Set([p.new.coll])); })
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'items' }, (p) => {
+        const old = c.rows.get(p.old?.id); if (!old) return;
+        c.rows.delete(old.id); notify(new Set([old.coll]));
+      })
+      .subscribe((status) => { if (status === 'SUBSCRIBED' && c.loaded) c.load(); });
+    c.load();
+    return c;
   }
   watchColl(eventId, coll, cb) {
-    return this.F.onSnapshot(this.F.collection(this.db, 'events', eventId, coll),
-      (s) => cb(this._snapList(s)), (e) => { console.error(e); cb([]); });
+    const c = this._itemsFor(eventId);
+    if (!c.cbs.has(coll)) c.cbs.set(coll, new Set());
+    c.cbs.get(coll).add(cb);
+    if (c.loaded) c.notify(new Set([coll]));
+    return () => {
+      c.cbs.get(coll)?.delete(cb);
+      if ([...c.cbs.values()].every((s) => s.size === 0)) { this.sb.removeChannel(c.channel); delete this.itemCache[eventId]; }
+    };
   }
   async getColl(eventId, coll) {
-    const s = await this.F.getDocs(this.F.collection(this.db, 'events', eventId, coll));
-    return this._snapList(s);
+    const { data } = await this.sb.from('items').select('*').eq('event_id', eventId).eq('coll', coll);
+    return (data || []).map((r) => this._toItem(r));
+  }
+  // Apply our own writes to the cache immediately so the screen updates without waiting for the live echo.
+  _local(eventId, row, del = false) {
+    const c = this.itemCache[eventId]; if (!c) return;
+    if (del) { const old = c.rows.get(row.id); if (old) { c.rows.delete(row.id); c.notify(new Set([old.coll])); } return; }
+    c.rows.set(row.id, row); c.notify(new Set([row.coll]));
   }
   async add(eventId, coll, data) {
-    const r = await this.F.addDoc(this.F.collection(this.db, 'events', eventId, coll),
-      { ...data, createdAt: Date.now(), createdBy: this.user?.name || '' });
-    return r.id;
+    const { data: row, error } = await this.sb.from('items')
+      .insert({ event_id: eventId, coll, data: { ...data, createdAt: Date.now() }, created_by: this.user?.name || '' })
+      .select().single();
+    if (error) fail(error);
+    this._local(eventId, row);
+    return row.id;
   }
   async update(eventId, coll, id, patch) {
-    await this.F.updateDoc(this.F.doc(this.db, 'events', eventId, coll, id), { ...patch, updatedAt: Date.now() });
+    const { error } = await this.sb.rpc('sp_patch_item', { p_id: id, p_patch: { ...patch, updatedAt: Date.now() } });
+    if (error) fail(error);
+    const c = this.itemCache[eventId], old = c?.rows.get(id);
+    if (old) this._local(eventId, { ...old, data: { ...old.data, ...patch } });
   }
-  async remove(eventId, coll, id) { await this.F.deleteDoc(this.F.doc(this.db, 'events', eventId, coll, id)); }
+  async remove(eventId, coll, id) {
+    const { error } = await this.sb.from('items').delete().eq('id', id);
+    if (error) fail(error);
+    this._local(eventId, { id }, true);
+  }
 }
 
-export const store = firebaseConfig ? new FirebaseStore(firebaseConfig) : new LocalStore();
+export const store = supabaseConfig ? new SupabaseStore(supabaseConfig) : new LocalStore();

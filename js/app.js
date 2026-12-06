@@ -1011,6 +1011,15 @@ window.addEventListener('hashchange', route);
 (async function start() {
   app.innerHTML = `<div class="loading-screen">${LOGO}</div>`;
   try { await store.init(); } catch (e) { console.error(e); app.innerHTML = `<div class="loading-screen err"><p>${t('genericError')}</p></div>`; return; }
+  store.onRecovery?.(() => openModal({
+    title: t('setNewPassword'), submitLabel: t('save'),
+    body: `<div class="field"><label for="np">${t('newPassword')}</label><input id="np" name="pw" type="password" minlength="6" autocomplete="new-password" required><small class="err">${t('auth/weak-password')}</small></div>`,
+    onSubmit: async (form) => {
+      const pw = new FormData(form).get('pw');
+      if (pw.length < 6) { $('#np', form).closest('.field').classList.add('invalid'); return false; }
+      await store.updatePassword(pw); toast(t('passwordUpdated'));
+    },
+  }));
   store.onAuth((user) => {
     const was = S.user?.uid;
     S.user = user;

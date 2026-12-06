@@ -1,83 +1,28 @@
-# SmartPlanner: turn on the live database
+# SmartPlanner: how the live database is set up
 
-SmartPlanner works straight away in **demo mode**, where data stays on one device. To let your whole committee log in from their own phones and see the same live data, connect it to **Firebase**, Google's free database service. Everything is done by clicking on websites. You don't need to type any commands.
+SmartPlanner stores its data in **Supabase** (the project **SMART PLANNER** in the agustinokarega8182 account). It has already been set up. Keep this page in case you ever need to rebuild it or move to a new project.
 
-It takes about 15 minutes, and you only do it once.
+## What is already configured
 
----
+1. **Database:** `supabase-setup.sql` was run in *SQL Editor*. It creates three tables:
+   - `events`
+   - `event_members`
+   - `items`, which holds guests, michango, budget, vendors, tasks, the programme, vikao, reminders and the activity log
 
-## Step 1: Create a Firebase project
+   It also adds the security rules (members can only see their own events) and turns on live updates.
+2. **Sign-in:** under *Authentication → Sign In / Providers*, email login is on and **Confirm email** is off, so committee members can log in straight after creating an account.
+3. **Website address:** under *Authentication → URL Configuration*, the Site URL is `https://alikaapp.github.io/smartplanner/app.html`. Password-reset emails link back to it.
+4. **Website settings:** `js/config.js` holds the project URL and the *publishable* key. That key is safe to keep public, because the security rules protect the data.
 
-1. Go to **https://console.firebase.google.com** and sign in with your Google account.
-2. Click **Create a project** (or **Add project**).
-3. Name it `smartplanner` and click **Continue**.
-4. Turn **Google Analytics** off (you don't need it), then click **Create project**.
-5. When it's ready, click **Continue**.
+## If you move to a new Supabase project
 
-## Step 2: Turn on email login
+1. Run `supabase-setup.sql` in the new project's SQL Editor.
+2. Repeat steps 2 and 3 above.
+3. Copy the new project URL and publishable key (*Project Settings → API Keys*) into `js/config.js` on GitHub.
 
-1. In the left menu, open **Build → Authentication** and click **Get started**.
-2. Under **Sign-in method**, click **Email/Password**.
-3. Switch on the first toggle (**Email/Password**) and click **Save**.
+## Good to know
 
-## Step 3: Create the database
-
-1. In the left menu, open **Build → Firestore Database** and click **Create database**.
-2. For location, choose **eur3 (Europe)**. It's the closest region to Tanzania. Click **Next**.
-3. Choose **Start in production mode** and click **Create**.
-
-## Step 4: Add the security rules
-
-These rules make sure only members of a committee can see that committee's data.
-
-1. In Firestore Database, open the **Rules** tab.
-2. Delete everything in the box.
-3. Open the file **`firestore.rules`** from this project, copy all of it, and paste it into the box.
-4. Click **Publish**.
-
-## Step 5: Get your app settings
-
-1. Click the **⚙️ gear icon** next to *Project Overview* (top left), then **Project settings**.
-2. Scroll down to **Your apps** and click the **web icon `</>`**.
-3. Name the app `SmartPlanner` (leave *Firebase Hosting* unticked) and click **Register app**.
-4. Firebase shows a block of code containing `const firebaseConfig = { ... }`. Copy just the part from `{` to `}`.
-
-## Step 6: Paste the settings into SmartPlanner
-
-1. On GitHub, open your SmartPlanner repository and go to the file **`js/config.js`**.
-2. Click the **pencil icon ✏️** to edit it.
-3. Replace the last line, `export const firebaseConfig = null;`, with your settings. It should look like this:
-
-```js
-export const firebaseConfig = {
-  apiKey: "AIza...",
-  authDomain: "smartplanner-xxxx.firebaseapp.com",
-  projectId: "smartplanner-xxxx",
-  storageBucket: "smartplanner-xxxx.appspot.com",
-  messagingSenderId: "1234567890",
-  appId: "1:1234567890:web:abcdef"
-};
-```
-
-4. Click **Commit changes**.
-
-> These settings are safe to keep in a public repository. They only tell the website which database to use. The security rules from Step 4 protect the data.
-
-## Step 7: Allow your website's address
-
-1. Back in Firebase, open **Authentication → Settings → Authorized domains**.
-2. Click **Add domain** and enter your GitHub Pages address without `https://`, for example `yourusername.github.io`.
-3. If you later use your own domain (for example `smartplanner.co.tz`), add that too.
-
-## Done ✅
-
-Wait 1–2 minutes for GitHub Pages to update, then open your site. The yellow *Demo mode* bar will be gone. Create your account, create your event, and share the **join code** from the *Committee* page with your kamati.
-
----
-
-### Good to know
-
-- **Cost:** Firebase's free plan (Spark) allows 50,000 reads and 20,000 writes per day, which is plenty for many committees. If SmartPlanner grows into a paid product with many users, you can upgrade later.
-- **Offline:** each phone keeps a copy of the data, so the app still opens with a weak connection. Changes sync when the phone is back online.
-- **Demo data does not move over.** Anything you entered in demo mode stays on that device. Start fresh once the live database is on.
-- **Backups:** *Event settings → Download full backup* saves everything in an event to one file.
+- **Free plan limits:** 500 MB database and 50,000 monthly users, which is plenty for many committees. Supabase pauses free projects after **7 days with no activity**. If that happens, open the dashboard and click **Restore**.
+- **Password reset emails:** these use Supabase's built-in email service, which only sends a few emails per hour. If SmartPlanner grows, connect your own email sender under *Authentication → Emails → SMTP*.
+- **Backups:** *Event settings → Download full backup* in the app saves an event's data as one file.
+- **Demo mode:** to run the site without the database, set `supabaseConfig` to `null` in `js/config.js`.
